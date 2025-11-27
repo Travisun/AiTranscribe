@@ -151,6 +151,60 @@ class Plugin implements PluginInterface
             if (overlay) overlay.remove();
         }
 
+        // Restore UI function
+        function restoreUI() {
+            removeOverlay();
+            textarea.disabled = false;
+            aiButton.innerHTML = '<img src="<?php echo $options->pluginUrl('AiTranscribe/statics/deepseek.png'); ?>" style="width:20px;height:20px;" alt="AI">';
+            aiButton.style.pointerEvents = 'auto';
+        }
+
+        // Poll for result
+        function pollResult(sessionKey, maxAttempts) {
+            if (maxAttempts <= 0) {
+                restoreUI();
+                alert('<?php _e('请求超时，请重试'); ?>');
+                return;
+            }
+
+            var pollXhr = new XMLHttpRequest();
+            pollXhr.open('GET', '<?php echo $actionUrl; ?>?do=poll&key=' + sessionKey, true);
+            pollXhr.onreadystatechange = function() {
+                if (pollXhr.readyState === 4) {
+                    if (pollXhr.status === 200) {
+                        try {
+                            var response = JSON.parse(pollXhr.responseText);
+                            if (response.status === 'completed' && response.data) {
+                                restoreUI();
+                                textarea.value = response.data;
+                                textarea.dispatchEvent(new Event('input'));
+                            } else if (response.status === 'error') {
+                                restoreUI();
+                                alert(response.error || '<?php _e('AI 转写失败'); ?>');
+                            } else if (response.status === 'pending') {
+                                // Continue polling
+                                setTimeout(function() {
+                                    pollResult(sessionKey, maxAttempts - 1);
+                                }, 2000);
+                            } else {
+                                restoreUI();
+                                alert(response.error || '<?php _e('未知错误'); ?>');
+                            }
+                        } catch (e) {
+                            restoreUI();
+                            alert('<?php _e('服务器响应无效'); ?>');
+                        }
+                    } else {
+                        // Retry on network error
+                        setTimeout(function() {
+                            pollResult(sessionKey, maxAttempts - 1);
+                        }, 2000);
+                    }
+                }
+            };
+            pollXhr.send();
+        }
+
         aiButton.addEventListener('click', function() {
             var textarea = document.getElementById('text');
             if (!textarea) return;
@@ -171,31 +225,31 @@ class Plugin implements PluginInterface
             aiButton.innerHTML = '<span style="font-size:12px;">...</span>';
             aiButton.style.pointerEvents = 'none';
 
+            // Step 1: Submit task
             var xhr = new XMLHttpRequest();
-            xhr.open('POST', '<?php echo $actionUrl; ?>', true);
+            xhr.open('POST', '<?php echo $actionUrl; ?>?do=submit', true);
             xhr.setRequestHeader('Content-Type', 'application/json');
 
             xhr.onreadystatechange = function() {
                 if (xhr.readyState === 4) {
-                    // Restore UI
-                    removeOverlay();
-                    textarea.disabled = false;
-                    aiButton.innerHTML = '<img src="<?php echo $options->pluginUrl('AiTranscribe/statics/deepseek.png'); ?>" style="width:20px;height:20px;" alt="AI">';
-                    aiButton.style.pointerEvents = 'auto';
-
                     if (xhr.status === 200) {
                         try {
                             var response = JSON.parse(xhr.responseText);
-                            if (response.success && response.data) {
-                                textarea.value = response.data;
-                                textarea.dispatchEvent(new Event('input'));
+                            if (response.success && response.sessionKey) {
+                                // Step 2: Start polling (max 60 attempts = 2 minutes)
+                                setTimeout(function() {
+                                    pollResult(response.sessionKey, 60);
+                                }, 1000);
                             } else {
-                                alert(response.error || '<?php _e('AI 转写失败'); ?>');
+                                restoreUI();
+                                alert(response.error || '<?php _e('提交失败'); ?>');
                             }
                         } catch (e) {
+                            restoreUI();
                             alert('<?php _e('服务器响应无效'); ?>');
                         }
                     } else {
+                        restoreUI();
                         alert('<?php _e('请求失败'); ?>');
                     }
                 }
